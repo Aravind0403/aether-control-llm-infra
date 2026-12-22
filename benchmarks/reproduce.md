@@ -91,22 +91,8 @@ python3 rlhf-pipeline/rlhf_pipeline/grpo_trl_trainer.py \
 
 ---
 
-### Setup B: Cloud Kubernetes Cluster (Google Cloud GKE)
-* **Cluster**: GKE Standard, 1x `g2-standard-4` node (NVIDIA L4 24GB VRAM)
-* **Region**: `us-central1-a`
-* **Raw Logs**: [`docs/GCP_Cloud_Proof_Evidence.md`](docs/GCP_Cloud_Proof_Evidence.md)
-
-```bash
-# Provision cluster and run GKE SLA load test:
-make cloud-up
-vllm-bench benchmark --host http://<GKE_INGRESS>:8000 --num-requests 50 --concurrency 8
-```
-* **Observed Output**:
-  ```text
-  Output Token Throughput: 48.89 tokens/s
-  TTFT P50: 855.4 ms
-  TPOT P99: 43.0 ms/token
-  ```
+### Setup B: Cloud Kubernetes Cluster (Archived Legacy Mock Smoke)
+The earlier `docs/GCP_Cloud_Proof_Evidence.md` artifact (removed from HEAD; recoverable in Git history) captured a `vllm-local-dev-server` mock FastAPI deployment with a stub `echo '... PASS'` initContainer and a synthetic GRPO telemetry table, not real GPU vLLM serving. For verified real-GPU serving evidence, see Setup A and [`benchmarks/reports/four_mode_paired_experiment_report.md`](benchmarks/reports/four_mode_paired_experiment_report.md).
 
 ---
 

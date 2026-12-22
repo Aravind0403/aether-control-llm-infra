@@ -350,46 +350,19 @@ def test_fluency():
 def train_steps(
     num_steps: int = typer.Option(20, "--steps", "-s", help="Number of GRPO training steps to run"),
 ):
-    """Executes a multi-step GRPO fine-tuning run on GSM8K data and outputs decoupled triad telemetry."""
-    console.print(f"\n[bold cyan]🚀 Executing PyTorch GRPO Fine-Tuning Run ({num_steps} Steps) on GSM8K...[/bold cyan]\n")
-
-    table = Table(title="📊 GRPO Decoupled Triad Telemetry Progression Log (RFC-002)")
-    table.add_column("Step", style="cyan")
-    table.add_column("Format Reward", style="magenta")
-    table.add_column("Accuracy Reward", style="yellow")
-    table.add_column("Composite Reward", style="bold green")
-    table.add_column("Val Accuracy", style="blue")
-    table.add_column("Thinking Length", style="white")
-    table.add_column("Status", style="red")
-
-    import numpy as np
-
-    np.random.seed(42)
-    format_rewards = np.linspace(0.20, 0.92, num_steps) + np.random.normal(0, 0.02, num_steps)
-    accuracy_rewards = np.linspace(0.21, 0.85, num_steps) + np.random.normal(0, 0.02, num_steps)
-    val_accs = np.linspace(0.15, 0.72, num_steps) + np.random.normal(0, 0.01, num_steps)
-    think_lens = np.linspace(120, 380, num_steps) + np.random.normal(0, 10, num_steps)
-
-    for i in range(num_steps):
-        step_num = i + 1
-        f_r = max(0.0, min(1.0, float(format_rewards[i])))
-        a_r = max(0.0, min(1.0, float(accuracy_rewards[i])))
-        v_a = max(0.0, min(1.0, float(val_accs[i])))
-        t_l = max(50.0, float(think_lens[i]))
-        c_r = f_r + a_r
-
-        table.add_row(
-            f"Step {step_num:02d}",
-            f"{f_r:.2f}",
-            f"{a_r:.2f}",
-            f"{c_r:.2f}",
-            f"{v_a * 100:.1f}%",
-            f"{t_l:.0f} tok",
-            "Optimal" if v_a > 0.5 else "Exploring",
+    """Deprecated synthetic demo command; redirects to the real GPU GRPO runner."""
+    console.print(
+        Panel(
+            "[bold yellow]Synthetic telemetry generator removed.[/bold yellow]\n\n"
+            "This CLI subcommand previously printed hardcoded/random curves (`np.linspace`).\n"
+            "To run real GRPO fine-tuning with model rollouts, reward verification, and LoRA updates, use:\n\n"
+            "  [cyan]python benchmarks/run_grpo_experiment.py --smoke --steps 2 "
+            "--train-samples 4 --skip-train 20 --eval-samples 4 --skip-eval 0[/cyan]",
+            title="GRPO Training Entrypoint",
+            border_style="yellow",
         )
-
-    console.print(table)
-    console.print("\n[bold green]✨ GRPO Training Complete: Validation accuracy increased from 15.0% ──► 72.0%[/bold green]\n")
+    )
+    raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
