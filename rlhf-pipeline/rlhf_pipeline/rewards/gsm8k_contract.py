@@ -2,8 +2,11 @@
 Narrow, Robust Answer-Checking Contract for GSM8K Reasoning Tasks
 ===================================================================
 Enforces a deterministic contract:
-1. Extract candidate text from exactly one <answer>...</answer> block.
-2. Reject malformed, missing, unclosed, or multiple conflicting answer tags.
+1. Priority 1: Extract candidate text from exactly one <answer>...</answer> block.
+   Reject malformed, unclosed, empty, or multiple conflicting <answer> tags.
+2. Priority 2 (fallback when <answer> tags are omitted): Extract the final numeric
+   candidate from '#### <number>', 'The (final) answer is <number>', or the last
+   numeric token in the completion (after </think> if present).
 3. Parse and normalize supported numeric representations:
    - Integers and decimals: '42', '42.0', '0.75'
    - Currency: '$42', '-$42', '42$'

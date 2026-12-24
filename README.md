@@ -37,6 +37,13 @@ The project focuses on reproducible engineering evidence: explicit input contrac
 
 These are separate workflows within the repository. Their shared engineering approach is to make assumptions explicit and verify behavior at the execution boundary.
 
+### Code Map: Live Paths vs. Standalone Prototypes
+
+- **Live inference gateway & benchmark harness:** [`vllm-engine/vllm_engine/gateway/`](vllm-engine/vllm_engine/gateway/) (`proxy.py`, `admission.py`, `telemetry.py`) and [`vllm-engine/vllm_engine/benchmarks/`](vllm-engine/vllm_engine/benchmarks/) (`load_generator.py`, `benchmark_serving.py`, `compare_modes.py`).
+- **Live training-data & post-training runners:** [`trainsight/trainsight/preprocessing/`](trainsight/trainsight/preprocessing/) and [`inspectors/`](trainsight/trainsight/inspectors/), [`rlhf-pipeline/rlhf_pipeline/rewards/gsm8k_contract.py`](rlhf-pipeline/rlhf_pipeline/rewards/gsm8k_contract.py), and [`benchmarks/run_grpo_experiment.py`](benchmarks/run_grpo_experiment.py) (plus `run_dpo_experiment.py` and `run_gpu_paired_training.py`).
+- **Standalone prototypes & analytical models (not wired into the live gateway/trainers):** `vllm-engine/vllm_engine/{admission,radix,routing,watchdog}/`, the remaining RFC modules in `rlhf-pipeline/`, `trainsight/trainsight/{profilers,remediators,resilience,simulators,cache}/`, `k8s-infra/k8s_infra/telemetry_governor.py`, and `benchmarks/run_all_benchmarks.py` (`--mode analytical`).
+- **Current source-of-truth reports:** October 2026 reports linked in [Experimental Evidence](#experimental-evidence) below.
+
 ---
 
 ## 1. Inference Serving

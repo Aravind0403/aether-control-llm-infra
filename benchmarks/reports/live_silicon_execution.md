@@ -1,5 +1,8 @@
 # Live GPU Silicon Execution & Verification Report
 
+> [!NOTE]
+> **Historical snapshot (2026-09-09):** Kept for provenance (referenced by `benchmarks/reproduce.md`). These earlier single-run measurements (`TRL 0.15.2`, `N=50` direct vLLM smoke) are superseded by the October 2026 paired reports linked from the root `README.md` (`four_mode_paired_experiment_report.md`, `repeatability_diagnostic_report.md`, `grpo_gpu_smoke_and_pilot_report.md`).
+
 **Date**: 2026-09-09  
 **Target Hardware**: Vast.ai NVIDIA GeForce RTX 4090 (24.0 GB VRAM, 886.1 GB/s Bandwidth)  
 **Host CPU**: AMD EPYC 7C13 64-Core Processor, PCIe 4.0  
