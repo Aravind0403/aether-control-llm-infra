@@ -11,6 +11,7 @@ import httpx
 
 from vllm_engine.gateway.admission import (
     BoundedQueueController,
+    SessionAdmissionController,
     AdmissionMode,
     QueueCapacityExceededError,
     QueueDeadlineExpiredError,
@@ -84,6 +85,38 @@ def _is_content_event(payload: Optional[dict]) -> bool:
     return bool(content)
 
 
+def _parse_bool_header(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    return value.strip().lower() in ("1", "true", "yes")
+
+
+def _parse_optional_int_header(value: Optional[str]) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    except ValueError:
+        return None
+
+
+async def _release_controller_slot(
+    controller: Any,
+    session_id: Optional[str] = None,
+    session_done: bool = False,
+    observed_tokens: Optional[int] = None,
+) -> None:
+    if isinstance(controller, SessionAdmissionController):
+        await controller.release_slot_async(
+            session_id=session_id,
+            session_done=session_done,
+            observed_tokens=observed_tokens,
+        )
+    else:
+        controller.release_slot()
+
+
 def create_gateway_app(
     backend_url: str = "http://localhost:8000",
     admission_mode: AdmissionMode = AdmissionMode.BOUNDED_QUEUE,
@@ -92,16 +125,38 @@ def create_gateway_app(
     deadline_ms: float = 500.0,
     retry_after_s: int = 5,
     timeout_s: float = 120.0,
+    kv_budget_tokens: int = 65536,
+    default_session_tokens: int = 4096,
+    session_ttl_s: float = 120.0,
+    max_sessions: Optional[int] = None,
 ) -> FastAPI:
     """Factory creating an Aether Admission Gateway FastAPI application."""
 
-    controller = BoundedQueueController(
-        mode=admission_mode,
-        max_concurrency=max_concurrency,
-        max_queue=max_queue,
-        deadline_ms=deadline_ms,
-        retry_after_s=retry_after_s,
+    is_session_mode = admission_mode in (
+        AdmissionMode.SESSION_AWARE,
+        AdmissionMode.SESSION_AWARE_NO_BYPASS,
     )
+    if is_session_mode:
+        controller: Any = SessionAdmissionController(
+            mode=admission_mode,
+            max_concurrency=max_concurrency,
+            kv_budget_tokens=kv_budget_tokens,
+            default_session_tokens=default_session_tokens,
+            session_ttl_s=session_ttl_s,
+            max_queue=max_queue,
+            deadline_ms=deadline_ms,
+            allow_subagent_bypass=(admission_mode == AdmissionMode.SESSION_AWARE),
+            retry_after_s=retry_after_s,
+            max_sessions=max_sessions,
+        )
+    else:
+        controller = BoundedQueueController(
+            mode=admission_mode,
+            max_concurrency=max_concurrency,
+            max_queue=max_queue,
+            deadline_ms=deadline_ms,
+            retry_after_s=retry_after_s,
+        )
     recorder = GatewayTelemetryRecorder()
 
     @asynccontextmanager
@@ -123,17 +178,24 @@ def create_gateway_app(
 
     @app.get("/health")
     async def health():
-        return {
+        payload: Dict[str, Any] = {
             "status": "ok",
             "active_requests": controller.active_requests,
             "queued_requests": controller.queued_requests,
             "mode": controller.mode.value,
         }
+        if isinstance(controller, SessionAdmissionController):
+            payload["admitted_sessions"] = controller.admitted_sessions
+            payload["reserved_tokens"] = controller.reserved_tokens
+            payload["kv_budget_tokens"] = controller.kv_budget_tokens
+        return payload
 
     @app.get("/aether/stats")
     async def stats():
-        return {
-            "controller": {
+        if isinstance(controller, SessionAdmissionController):
+            ctrl_stats = controller.stats_dict()
+        else:
+            ctrl_stats = {
                 "active_requests": controller.active_requests,
                 "queued_requests": controller.queued_requests,
                 "total_offered": controller.total_offered,
@@ -141,9 +203,21 @@ def create_gateway_app(
                 "total_shed_capacity": controller.total_shed_capacity,
                 "total_shed_deadline": controller.total_shed_deadline,
                 "mode": controller.mode.value,
-            },
+            }
+        return {
+            "controller": ctrl_stats,
             "telemetry": recorder.get_summary(),
         }
+
+    @app.post("/v1/sessions/{session_id}/close")
+    async def close_session(session_id: str):
+        if not isinstance(controller, SessionAdmissionController):
+            return JSONResponse(
+                status_code=200,
+                content={"session_id": session_id, "closed": False, "reason": "session_mode_inactive"},
+            )
+        closed = await controller.close_session(session_id)
+        return {"session_id": session_id, "closed": closed}
 
     @app.get("/v1/models")
     async def get_models():
@@ -163,9 +237,26 @@ def create_gateway_app(
         arrival_time = time.perf_counter()
         req_id = recorder.generate_request_id()
 
-        # 1. Evaluate Admission & Bounded Queue
+        session_id = request.headers.get("x-session-id")
+        parent_session_id = request.headers.get("x-parent-session-id")
+        session_done = _parse_bool_header(request.headers.get("x-session-done"))
+        est_tokens = _parse_optional_int_header(request.headers.get("x-est-tokens"))
+        admission_class: Optional[str] = None
+        reserved_tokens_total: Optional[int] = None
+
+        # 1. Evaluate Admission & Bounded Queue / Session Gate
         try:
-            queue_wait_ms = await controller.acquire_slot()
+            if isinstance(controller, SessionAdmissionController):
+                adm_res = await controller.acquire_slot_for_session(
+                    session_id=session_id,
+                    parent_session_id=parent_session_id,
+                    est_tokens=est_tokens,
+                )
+                queue_wait_ms = adm_res.queue_wait_ms
+                admission_class = adm_res.admission_class
+                reserved_tokens_total = adm_res.reserved_tokens_total
+            else:
+                queue_wait_ms = await controller.acquire_slot()
         except QueueCapacityExceededError as e:
             rec = GatewayRequestRecord(
                 request_id=req_id,
@@ -254,6 +345,12 @@ def create_gateway_app(
                 "X-Aether-Queue-Time-Ms": f"{queue_wait_ms:.2f}",
                 "X-Aether-Admission": "ADMIT",
             }
+            if admission_class is not None:
+                initial_response_headers["X-Aether-Admission-Class"] = admission_class
+            if reserved_tokens_total is not None:
+                initial_response_headers["X-Aether-Reserved-Tokens"] = str(reserved_tokens_total)
+            if session_id is not None:
+                initial_response_headers["X-Aether-Session-Id"] = session_id
 
             # 3. Handle Streaming vs Non-Streaming
             if is_streaming:
@@ -268,6 +365,8 @@ def create_gateway_app(
                     headers=headers,
                     body=body,
                     initial_headers=initial_response_headers,
+                    session_id=session_id,
+                    session_done=session_done,
                 )
                 # Slot release responsibility is handed over to the stream generator
                 slot_held = False
@@ -284,13 +383,15 @@ def create_gateway_app(
                     headers=headers,
                     body=body,
                     initial_headers=initial_response_headers,
+                    session_id=session_id,
+                    session_done=session_done,
                 )
                 slot_held = False
                 return resp
 
         except BaseException as e:
             if slot_held:
-                controller.release_slot()
+                await _release_controller_slot(controller, session_id=session_id, session_done=False)
                 slot_held = False
             if isinstance(e, HTTPException):
                 raise
@@ -327,7 +428,7 @@ def create_gateway_app(
 
 async def _handle_unary_request(
     client: httpx.AsyncClient,
-    controller: BoundedQueueController,
+    controller: Any,
     recorder: GatewayTelemetryRecorder,
     request: Request,
     req_id: str,
@@ -336,8 +437,12 @@ async def _handle_unary_request(
     headers: dict,
     body: bytes,
     initial_headers: dict,
+    session_id: Optional[str] = None,
+    session_done: bool = False,
 ) -> Response:
     """Handles non-streaming forward with guaranteed slot release and client disconnect detection."""
+    observed_total_tokens: Optional[int] = None
+    request_succeeded = False
     disconnect_event = asyncio.Event()
 
     async def poll_disconnect():
@@ -386,9 +491,14 @@ async def _handle_unary_request(
         tokens = 0
         try:
             resp_data = upstream_resp.json()
-            tokens = resp_data.get("usage", {}).get("completion_tokens", 0)
+            usage = resp_data.get("usage", {})
+            tokens = usage.get("completion_tokens", 0)
+            total_tok = usage.get("total_tokens")
+            if isinstance(total_tok, int) and total_tok > 0:
+                observed_total_tokens = total_tok
         except Exception:
             pass
+        request_succeeded = upstream_resp.status_code == 200
 
         rec = GatewayRequestRecord(
             request_id=req_id,
@@ -434,12 +544,17 @@ async def _handle_unary_request(
             await disconnect_task
         except asyncio.CancelledError:
             pass
-        controller.release_slot()
+        await _release_controller_slot(
+            controller,
+            session_id=session_id,
+            session_done=(session_done and request_succeeded),
+            observed_tokens=observed_total_tokens,
+        )
 
 
 async def _handle_streaming_request(
     client: httpx.AsyncClient,
-    controller: BoundedQueueController,
+    controller: Any,
     recorder: GatewayTelemetryRecorder,
     request: Request,
     req_id: str,
@@ -448,13 +563,15 @@ async def _handle_streaming_request(
     headers: dict,
     body: bytes,
     initial_headers: dict,
+    session_id: Optional[str] = None,
+    session_done: bool = False,
 ) -> Response:
     """Initiates upstream stream and bridges it to downstream StreamingResponse."""
     req = client.build_request("POST", "/v1/chat/completions", headers=headers, content=body)
     try:
         upstream_resp = await client.send(req, stream=True)
     except Exception as e:
-        controller.release_slot()
+        await _release_controller_slot(controller, session_id=session_id, session_done=False)
         rec = GatewayRequestRecord(
             request_id=req_id,
             arrival_time=arrival_time,
@@ -478,7 +595,7 @@ async def _handle_streaming_request(
             error_content = await upstream_resp.aread()
         finally:
             await upstream_resp.aclose()
-            controller.release_slot()
+            await _release_controller_slot(controller, session_id=session_id, session_done=False)
 
         rec = GatewayRequestRecord(
             request_id=req_id,
@@ -501,6 +618,7 @@ async def _handle_streaming_request(
     async def response_streamer() -> AsyncGenerator[bytes, None]:
         first_token_time: Optional[float] = None
         completion_tokens = 0
+        observed_total_tokens: Optional[int] = None
         client_disconnected = False
         saw_done = False
         inter_event_latencies = []
@@ -556,6 +674,8 @@ async def _handle_streaming_request(
                         usage = payload.get("usage")
                         if usage and "completion_tokens" in usage:
                             completion_tokens = usage["completion_tokens"]
+                        if usage and isinstance(usage.get("total_tokens"), int) and usage["total_tokens"] > 0:
+                            observed_total_tokens = usage["total_tokens"]
                         if _is_content_event(payload):
                             if first_token_time is None:
                                 first_token_time = now
@@ -574,7 +694,12 @@ async def _handle_streaming_request(
                 pass
 
             await upstream_resp.aclose()
-            controller.release_slot()
+            await _release_controller_slot(
+                controller,
+                session_id=session_id,
+                session_done=(session_done and saw_done and not client_disconnected),
+                observed_tokens=observed_total_tokens,
+            )
 
             end_time = time.perf_counter()
             ttft_ms = ((first_token_time - arrival_time) * 1000.0) if first_token_time else None

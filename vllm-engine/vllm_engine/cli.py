@@ -88,11 +88,14 @@ def gateway(
     host: str = typer.Option("127.0.0.1", "--host", "-h", help="Bind host for gateway"),
     port: int = typer.Option(8001, "--port", "-p", help="Port for gateway"),
     backend: str = typer.Option("http://localhost:8000", "--backend", "-b", help="Upstream vLLM server URL"),
-    mode: str = typer.Option("bounded_queue", "--mode", "-m", help="Admission mode: passthrough, static_concurrency, bounded_queue"),
+    mode: str = typer.Option("bounded_queue", "--mode", "-m", help="Admission mode: passthrough, static_concurrency, bounded_queue, session_aware, session_aware_no_bypass"),
     concurrency: int = typer.Option(8, "--concurrency", "-c", help="Max concurrent active slots"),
     max_queue: int = typer.Option(32, "--max-queue", "-q", help="Max queued requests before 429"),
     deadline_ms: float = typer.Option(500.0, "--deadline-ms", "-d", help="Queue wait deadline before 429 (ms)"),
     retry_after: int = typer.Option(5, "--retry-after", help="Retry-After header value for 429 (seconds)"),
+    kv_budget_tokens: int = typer.Option(65536, "--kv-budget-tokens", help="Total KV-token budget for session_aware modes"),
+    default_session_tokens: int = typer.Option(4096, "--default-session-tokens", help="Fallback token reservation per new session"),
+    session_ttl_s: float = typer.Option(120.0, "--session-ttl-s", help="Idle session TTL before budget reclamation (seconds)"),
 ):
     """Starts the Aether Admission Gateway streaming reverse proxy."""
     import uvicorn
@@ -103,7 +106,11 @@ def gateway(
     console.print(f"\n[bold cyan]🚀 Starting Aether Admission Gateway...[/bold cyan]")
     console.print(f"Listening on: [bold green]http://{host}:{port}[/bold green]")
     console.print(f"Backend vLLM: [bold yellow]{backend}[/bold yellow]")
-    console.print(f"Mode: [bold magenta]{adm_mode.value}[/bold magenta] | Max Concurrency: {concurrency} | Max Queue: {max_queue} | Deadline: {deadline_ms}ms\n")
+    console.print(f"Mode: [bold magenta]{adm_mode.value}[/bold magenta] | Max Concurrency: {concurrency} | Max Queue: {max_queue} | Deadline: {deadline_ms}ms")
+    if adm_mode in (AdmissionMode.SESSION_AWARE, AdmissionMode.SESSION_AWARE_NO_BYPASS):
+        console.print(f"Session Budget: {kv_budget_tokens} tok | Default Session: {default_session_tokens} tok | TTL: {session_ttl_s}s\n")
+    else:
+        console.print("")
 
     app_instance = create_gateway_app(
         backend_url=backend,
@@ -112,6 +119,9 @@ def gateway(
         max_queue=max_queue,
         deadline_ms=deadline_ms,
         retry_after_s=retry_after,
+        kv_budget_tokens=kv_budget_tokens,
+        default_session_tokens=default_session_tokens,
+        session_ttl_s=session_ttl_s,
     )
 
     uvicorn.run(app_instance, host=host, port=port, log_level="info")
